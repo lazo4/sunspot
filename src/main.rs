@@ -51,7 +51,7 @@ fn main() {
     let mut seen_ids: HashSet<u64> = HashSet::new();
     let mut updated_count = 0;
 
-    for result in Walk::new("/Users/Alessio/Desktop/") {
+    for result in Walk::new("/Users/Alessio/sacred_code/") {
         let Ok(entry) = result else { continue };
 
         // No non-files allowed
@@ -108,6 +108,12 @@ fn main() {
                 contents => file_contents
             ))
             .unwrap();
+    }
+
+    for old_id in existing_docs.keys() {
+        if !seen_ids.contains(old_id) {
+            index_writer.delete_term(Term::from_field_u64(doc_id, *old_id));
+        }
     }
 
     if updated_count > 0 {
