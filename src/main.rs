@@ -1,7 +1,10 @@
-use std::fs;
+use std::{collections::HashMap, fs};
 
+use anyhow::bail;
 use ignore::Walk;
+use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
+use xxhash_rust::xxh3;
 
 pub mod keyword_search;
 
@@ -20,10 +23,30 @@ struct Embedding {
     embedding: Vec<f32>,
 }
 
-fn main() {
-    let mut embeddings: Vec<Vec<f32>> = vec![];
+pub fn embed(client: &Client, text: Vec<String>) -> anyhow::Result<Vec<Vec<f32>>> {
+    let resp = client
+        .post("http://127.0.0.1:8081/v1/embeddings")
+        .json(&EmbedRequest { input: text })
+        .send()?;
 
-    let client = reqwest::blocking::Client::new();
+    if !resp.status().is_success() {
+        bail!("Error: {}", resp.status())
+    };
+
+    let embed = resp.json::<EmbedResponse>()?.data;
+
+    Ok(embed.into_iter().map(|e| e.embedding).collect())
+}
+
+#[inline]
+pub fn dot_product_f32(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+fn main() {
+    let mut embeddings: HashMap<u64, Vec<f32>> = HashMap::new();
+
+    let client = Client::new();
 
     for result in Walk::new("/Users/Alessio/sacred_code/sunspot/") {
         let Ok(entry) = result else { continue };
@@ -38,6 +61,7 @@ fn main() {
         };
 
         let abs_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let hash = xxh3::xxh3_64(abs_path.as_os_str().as_encoded_bytes());
 
         let Ok(file_contents) = fs::read_to_string(p) else {
             continue;
@@ -50,24 +74,21 @@ fn main() {
 
         println!("{}", path_str);
 
-        let Ok(resp) = client
-            .post("http://127.0.0.1:8081/v1/embeddings")
-            .json(&EmbedRequest {
-                input: vec![format!("title: {} | text: {}", file_title, file_contents)],
-            })
-            .send()
-        else {
+        let Ok(embeddding) = embed(
+            &client,
+            vec![format!("title: {} | text: {}", file_title, file_contents)],
+        ) else {
             continue;
         };
 
-        if !resp.status().is_success() {
-            continue;
-        }
+        embeddings.insert(hash, embeddding[0].clone());
+    }
 
-        let Ok(embed) = resp.json::<EmbedResponse>() else {
-            continue;
-        };
+    let query = format!("task: search result | query: {}", "embedding");
 
-        embeddings.extend(embed.data.into_iter().map(|embed| embed.embedding));
+    let embed = embed(&client, vec![query]).unwrap();
+
+    for (k, v) in embeddings {
+        println!("{}: {}", k, dot_product_f32(&embed[0], &v));
     }
 }
