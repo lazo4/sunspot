@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 ignore = "0.4.35"
+rayon = "1.12.0"
 reqwest = { version = "0.13.5", features = ["blocking", "json"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tantivy = "0.27.0"

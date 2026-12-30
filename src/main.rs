@@ -2,6 +2,7 @@ use std::{collections::HashMap, fs};
 
 use anyhow::bail;
 use ignore::Walk;
+use rayon::prelude::*;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3;
@@ -44,45 +45,43 @@ pub fn dot_product_f32(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn main() {
-    let mut embeddings: HashMap<u64, Vec<f32>> = HashMap::new();
-
     let client = Client::new();
 
-    for result in Walk::new("/Users/Alessio/sacred_code/sunspot/") {
-        let Ok(entry) = result else { continue };
+    let embeddings: HashMap<_, _> = Walk::new("/Users/Alessio/sacred_code/")
+        .filter_map(|r| r.ok())
+        .filter(|e| e.file_type().map_or(false, |ft| ft.is_file()))
+        .par_bridge()
+        .filter_map(|entry| {
+            let p = entry.path();
+            let metadata = entry.metadata().ok()?;
 
-        // No non-files allowed
-        if !entry.file_type().map_or(false, |ft| ft.is_file()) {
-            continue;
-        }
-        let p = entry.path();
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
+            if metadata.len() > 8_000 {
+                return None;
+            }
 
-        let abs_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let hash = xxh3::xxh3_64(abs_path.as_os_str().as_encoded_bytes());
+            let abs_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let hash = xxh3::xxh3_64(abs_path.as_os_str().as_encoded_bytes());
 
-        let Ok(file_contents) = fs::read_to_string(p) else {
-            continue;
-        };
+            let file_contents = fs::read_to_string(p).ok()?;
 
-        let path_str = abs_path.to_string_lossy();
+            let path_str = abs_path.to_string_lossy();
 
-        // This can change in the future, if we index, say emails or text messages
-        let file_title = abs_path.file_name().unwrap().to_string_lossy().to_string();
+            // This can change in the future, if we index, say emails or text messages
+            let file_title = abs_path.file_name().unwrap().to_string_lossy().to_string();
 
-        println!("{}", path_str);
+            println!("{}", path_str);
 
-        let Ok(embeddding) = embed(
-            &client,
-            vec![format!("title: {} | text: {}", file_title, file_contents)],
-        ) else {
-            continue;
-        };
+            let embedding = embed(
+                &client,
+                vec![format!("title: {} | text: {}", file_title, file_contents)],
+            )
+            .ok()?
+            .into_iter()
+            .next()?;
 
-        embeddings.insert(hash, embeddding[0].clone());
-    }
+            Some((hash, embedding))
+        })
+        .collect();
 
     let query = format!("task: search result | query: {}", "embedding");
 
